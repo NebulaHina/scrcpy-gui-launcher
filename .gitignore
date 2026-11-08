@@ -1,0 +1,19 @@
+# 使用者設定與執行期產物
+settings.json
+app-labels.json
+
+# 日誌
+*.log
+
+# scrcpy 本體（請自行下載，不放進版控）
+scrcpy-win64/
+scrcpy/
+AirPlayServer/
+
+# 截圖與暫存
+*.png
+!bigfish.ico
+
+# Python 快取
+__pycache__/
+*.pyc
