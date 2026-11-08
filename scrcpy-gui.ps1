@@ -901,7 +901,7 @@ function Get-ThemeInfo {
   $luma = 0.299 * $back.R + 0.587 * $back.G + 0.114 * $back.B
   $dark = $luma -lt 128
   $fg = [System.Drawing.Color]::FromArgb(20, 20, 20)
-  $panel = [System.Drawing.Color]::FromArgb(232, 255, 255, 255)
+  $panel = [System.Drawing.Color]::FromArgb(128, 255, 255, 255)
   if ($dark) {
     $fg = [System.Drawing.Color]::FromArgb(240, 240, 240)
     $panel = [System.Drawing.Color]::FromArgb(60, 12, 14, 20)
@@ -968,6 +968,22 @@ function New-BgImage([string]$path, [System.Drawing.Color]$back) {
 
 # 預先合成面板底圖：把背景圖對應區塊先跟面板色（含透明度）混好，變成一張「不透明」的小圖。
 # 這樣面板與底下控制項重繪時只要貼這張小圖，不必每次回頭請主視窗畫背景圖再即時混色。
+function Get-AreaColor([int]$x, [int]$y, [int]$w, [int]$h) {
+  # 取底圖對應區域的平均色，用來讓 TextBox / ComboBox 看起來像透明的
+  if (-not $script:bgBmp) { return [System.Drawing.Color]::Black }
+  $r = 0; $g = 0; $b = 0; $n = 0
+  for ($yy = $y; $yy -lt ($y + $h); $yy += 5) {
+    if ($yy -lt 0 -or $yy -ge $script:bgBmp.Height) { continue }
+    for ($xx = $x; $xx -lt ($x + $w); $xx += 5) {
+      if ($xx -lt 0 -or $xx -ge $script:bgBmp.Width) { continue }
+      $c = $script:bgBmp.GetPixel($xx, $yy)
+      $r += $c.R; $g += $c.G; $b += $c.B; $n++
+    }
+  }
+  if ($n -eq 0) { return [System.Drawing.Color]::Black }
+  return [System.Drawing.Color]::FromArgb([int]($r / $n), [int]($g / $n), [int]($b / $n))
+}
+
 function New-FrostCrop([System.Drawing.Bitmap]$src, [System.Drawing.Rectangle]$rect, [System.Drawing.Color]$tint) {
   $w = [Math]::Max(1, [int]$rect.Width)
   $h = [Math]::Max(1, [int]$rect.Height)
@@ -1033,20 +1049,56 @@ function Apply-Look {
         $c.BackgroundImageLayout = 'None'
       }
     }
-    # 文字類控制項（標籤／勾選框／單選鈕）底色改成透明，讓底圖直接透出來，不再有一塊黑底
+    # 文字類控制項：底色改成透明
+    # 輸入框：WinForms 不支援真透明，取底圖平均色當底色，看起來就像透過去
+    # 按鈕：用預先合成的護膜小圖當 BackgroundImage，半透明且不會卡
+    $btnTint = [System.Drawing.Color]::FromArgb(165, 14, 18, 26)
+    $btnEdge = [System.Drawing.Color]::FromArgb(150, 255, 255, 255)
+    if (-not $t.Dark) {
+      $btnTint = [System.Drawing.Color]::FromArgb(150, 252, 252, 252)
+      $btnEdge = [System.Drawing.Color]::FromArgb(110, 0, 0, 0)
+    }
     foreach ($c in $containers) {
       foreach ($k in $c.Controls) {
         if ($k -is [System.Windows.Forms.Label] -or $k -is [System.Windows.Forms.CheckBox] -or $k -is [System.Windows.Forms.RadioButton]) {
           try { $k.BackColor = [System.Drawing.Color]::Transparent } catch { }
+        } elseif ($k -is [System.Windows.Forms.TextBox] -or $k -is [System.Windows.Forms.ComboBox]) {
+          $kp = $form.PointToClient($k.PointToScreen((New-Object System.Drawing.Point(0, 0))))
+          try {
+            $ac = Get-AreaColor $kp.X $kp.Y $k.Width $k.Height
+            $mix = [System.Drawing.Color]::FromArgb(
+              [int](($ac.R + $t.Back.R) / 2), [int](($ac.G + $t.Back.G) / 2), [int](($ac.B + $t.Back.B) / 2))
+            $k.BackColor = $mix
+            $k.ForeColor = $t.Fore
+            if ($k -is [System.Windows.Forms.ComboBox]) { $k.FlatStyle = 'Flat' }
+          } catch { }
+        } elseif ($k -is [System.Windows.Forms.Button]) {
+          $kp = $form.PointToClient($k.PointToScreen((New-Object System.Drawing.Point(0, 0))))
+          if ($script:bgBmp) {
+            $bk = $script:bgKey + '|btn|' + $kp.X + ',' + $kp.Y + ',' + $k.Width + ',' + $k.Height + '|' + $btnTint.ToArgb()
+            if (-not $script:frost.ContainsKey($bk)) {
+              $br = New-Object System.Drawing.Rectangle($kp.X, $kp.Y, $k.Width, $k.Height)
+              $script:frost[$bk] = New-FrostCrop $script:bgBmp $br $btnTint
+            }
+            $k.BackgroundImage = $script:frost[$bk]
+            $k.BackgroundImageLayout = 'Stretch'
+            $k.FlatStyle = 'Flat'
+            $k.UseVisualStyleBackColor = $false
+            $k.FlatAppearance.BorderSize = 1
+            $k.FlatAppearance.BorderColor = $btnEdge
+            $k.BackColor = $t.PanelSolid
+            $k.ForeColor = $t.Fore
+          }
         }
       }
     }
-    $logTint = [System.Drawing.Color]::FromArgb(185, 250, 250, 250)
+    $logTint = [System.Drawing.Color]::FromArgb(205, 250, 250, 250)
     $txtLog.ForeColor = [System.Drawing.Color]::FromArgb(20, 20, 20)
     if ($t.Dark) {
       $logTint = [System.Drawing.Color]::FromArgb(130, 14, 16, 22)
       $txtLog.ForeColor = [System.Drawing.Color]::FromArgb(230, 230, 230)
     }
+    try { $form.ActiveControl = $null } catch { }  # 取消焦點，避免 ComboBox 出現藍色選取條
     # 記錄框：底色同樣預先合成成一張不透明小圖，外觀與原本的半透明一致，但不用每次重畫背景圖
     $txtLog.BackColor = $t.PanelSolid
     $txtLog.Tint = [System.Drawing.Color]::FromArgb(0, 0, 0, 0)
@@ -1075,6 +1127,26 @@ function Apply-Look {
     $c.BackgroundImage = $null
     $c.ForeColor = $t.Fore
   }
+  # 切回純色主題時，把子控制項上残留的製作圖片清掉，否則會卡在格子裡。
+  foreach ($c in $containers) {
+    foreach ($k in $c.Controls) {
+      if ($k -is [System.Windows.Forms.Button]) {
+        try {
+          $k.BackgroundImage = $null
+          $k.FlatStyle = 'Standard'
+          $k.UseVisualStyleBackColor = $true
+          $k.BackColor = [System.Drawing.Color]::FromArgb(240, 240, 240)
+          if ($t.Dark) { $k.BackColor = [System.Drawing.Color]::FromArgb(60, 64, 74); $k.ForeColor = $t.Fore } else { $k.ForeColor = [System.Drawing.Color]::FromArgb(20, 20, 20) }
+        } catch { }
+      } elseif ($k -is [System.Windows.Forms.TextBox] -or $k -is [System.Windows.Forms.ComboBox]) {
+        try {
+          $k.BackgroundImage = $null
+          $k.BackColor = $t.Back
+          $k.ForeColor = $t.Fore
+        } catch { }
+      }
+    }
+  }
   if ($t.Dark) {
     $txtLog.Tint = [System.Drawing.Color]::FromArgb(185, 34, 38, 46)
     $txtLog.ForeColor = [System.Drawing.Color]::FromArgb(228, 228, 228)
@@ -1091,12 +1163,15 @@ function Apply-Look {
 }
 
 $btnThemeLight.Add_Click({
-  $settings.Theme = 'light'; $settings.Color = '#FFF7FAFF'; $settings.Image = ''
+  $settings.Color = '#FFF7FAFF'
+  # 有背景圖就保留，只換底色；不要順手把封面清掉
+  if ([string]$settings.Image) { $settings.Theme = 'image' } else { $settings.Theme = 'light' }
   Save-Settings; Apply-Look; Add-Log '外觀：淺色'
 })
 
 $btnThemeDark.Add_Click({
-  $settings.Theme = 'dark'; $settings.Color = '#FF1E2430'; $settings.Image = ''
+  $settings.Color = '#FF1E2430'
+  if ([string]$settings.Image) { $settings.Theme = 'image' } else { $settings.Theme = 'dark' }
   Save-Settings; Apply-Look; Add-Log '外觀：深色'
 })
 
@@ -1104,9 +1179,8 @@ $btnThemeColor.Add_Click({
   $dlg = New-Object System.Windows.Forms.ColorDialog
   try { $dlg.Color = [System.Drawing.ColorTranslator]::FromHtml([string]$settings.Color) } catch { }
   if ($dlg.ShowDialog() -eq 'OK') {
-    $settings.Theme = 'custom'
     $settings.Color = ('#FF{0:X2}{1:X2}{2:X2}' -f $dlg.Color.R, $dlg.Color.G, $dlg.Color.B)
-    $settings.Image = ''
+    if ([string]$settings.Image) { $settings.Theme = 'image' } else { $settings.Theme = 'custom' }
     Save-Settings; Apply-Look; Add-Log ('外觀：' + $settings.Color)
   }
 })
