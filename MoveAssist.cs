@@ -28,7 +28,7 @@ namespace Dsh
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
-        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
         [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT p, uint flags);
         [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr hMon, ref MONITORINFO mi);
@@ -185,6 +185,11 @@ namespace Dsh
         public static int RectRight(IntPtr h) { RECT r; GetWindowRect(h, out r); return r.Right; }
         public static int RectBottom(IntPtr h) { RECT r; GetWindowRect(h, out r); return r.Bottom; }
         public static bool Alive(IntPtr h) { return IsWindow(h); }
+
+        // 客戶區左上角在螢幕上的位置：scrcpy 的 --window-x/--window-y 指的是客戶區，不是含標題列的外框。
+        // 存位置時一定要用這個，不然每次啟動都會往左上漂（實測外框差 8,31）。
+        public static int ClientX(IntPtr h) { POINT p = new POINT(); ClientToScreen(h, ref p); return p.x; }
+        public static int ClientY(IntPtr h) { POINT p = new POINT(); ClientToScreen(h, ref p); return p.y; }
 
         public static void Move(IntPtr h, int x, int y)
         {
