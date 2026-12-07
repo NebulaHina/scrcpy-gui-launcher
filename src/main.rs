@@ -95,6 +95,17 @@ fn init_logging(paths: &AppPaths) -> Option<tracing_appender::non_blocking::Work
     if std::fs::create_dir_all(&paths.logs_dir).is_err() {
         return None;
     }
+    // 日誌檔可能被殘留的舊實例鎖住；rolling appender 建立失敗會直接 panic，
+    // 這裡先試著開一次確認可寫，不能寫就退回只輸出到 stderr，不讓程式起不來。
+    if std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(paths.logs_dir.join("app.log"))
+        .is_err()
+    {
+        let _ = tracing_subscriber::fmt().with_ansi(false).try_init();
+        return None;
+    }
     let file_appender = tracing_appender::rolling::never(&paths.logs_dir, "app.log");
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
     let _ = tracing_subscriber::fmt()
