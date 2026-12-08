@@ -576,12 +576,12 @@ impl ScrcpyRunner {
     }
 }
 
-/// 透過 Win32 `GetWindowRect` 讀取指定 PID 主視窗的實體像素左上角座標（略過最小化與全螢幕視窗）
+/// 透過 Win32 `GetWindowRect` + `ClientToScreen` 讀取指定 PID 主視窗的客戶區實體像素左上角（避免含標題列時往左上漂移，並略過最小化與全螢幕視窗）
 #[cfg(windows)]
 pub fn capture_window_pos_for_pid(target_pid: u32) -> Option<(i32, i32)> {
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
@@ -627,7 +627,12 @@ pub fn capture_window_pos_for_pid(target_pid: u32) -> Option<(i32, i32)> {
                 return BOOL(1);
             }
         }
-        st.found = Some((rect.left, rect.top));
+        let mut client_pt = POINT { x: 0, y: 0 };
+        if ClientToScreen(hwnd, &mut client_pt).as_bool() {
+            st.found = Some((client_pt.x, client_pt.y));
+        } else {
+            st.found = Some((rect.left, rect.top));
+        }
         BOOL(0)
     }
 

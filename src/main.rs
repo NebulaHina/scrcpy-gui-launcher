@@ -4,6 +4,7 @@ mod adb;
 mod airplay;
 mod app;
 mod modes;
+mod move_assist;
 mod obs;
 mod paths;
 mod record;

@@ -1,6 +1,7 @@
 use crate::adb::{self, AdbDevice, AdbError, WirelessResult};
 use crate::airplay::{self, AirPlaySettingsForm};
 use crate::modes::{self, ModeFields, MODE_CAMERA, MODE_CUSTOM, MODE_NAMES};
+use crate::move_assist::{MoveAssistEvent, MoveAssistHandle};
 use crate::obs::{self, ObsReport};
 use crate::paths::AppPaths;
 use crate::record;
@@ -112,6 +113,8 @@ pub struct ScrcpyGuiApp {
 
     // scrcpy 與 AirPlay 執行狀態
     runner: ScrcpyRunner,
+    move_assist: MoveAssistHandle,
+    move_rx: mpsc::UnboundedReceiver<MoveAssistEvent>,
     airplay_running: bool,
     last_poll_tick: Instant,
     busy_label: Option<String>,
@@ -222,6 +225,9 @@ impl ScrcpyGuiApp {
             .unwrap_or(Color32::from_rgb(247, 250, 255));
         let airplay_running = airplay::is_airplay_running();
         let is_elevated = is_process_elevated();
+        let initial_borderless = Settings::is_true(&settings.borderless);
+        let (move_tx, move_rx) = mpsc::unbounded_channel();
+        let move_assist = MoveAssistHandle::start(initial_borderless, move_tx);
 
         let mut app = Self {
             mode_index: settings.mode_index(),
@@ -242,7 +248,7 @@ impl ScrcpyGuiApp {
             turn_screen_off: false,
             no_control: false,
             no_window: false,
-            borderless: Settings::is_true(&settings.borderless),
+            borderless: initial_borderless,
             multi_all: Settings::is_true(&settings.multi_all),
             record_enabled: Settings::is_true(&settings.record),
             record_path: settings.record_path.clone(),
@@ -274,6 +280,8 @@ impl ScrcpyGuiApp {
             monitors,
             vd_preset_strings,
             runner: ScrcpyRunner::default(),
+            move_assist,
+            move_rx,
             airplay_running,
             last_poll_tick: Instant::now() - Duration::from_secs(5),
             busy_label: None,
@@ -789,6 +797,18 @@ impl ScrcpyGuiApp {
     // ==================== 事件回收與定時輪詢 ====================
 
     fn drain_bg_events(&mut self, ctx: &egui::Context) {
+        self.move_assist.set_enabled(self.borderless);
+        while let Ok(mev) = self.move_rx.try_recv() {
+            match mev {
+                MoveAssistEvent::Log(msg) => self.log_info(msg),
+                MoveAssistEvent::SaveWinPos(x, y) => {
+                    self.settings.set_win_pos(x, y);
+                    self.persist_settings();
+                    self.log_info(format!("已記住無邊框視窗位置 ({x}, {y})"));
+                }
+            }
+        }
+
         while let Ok(ev) = self.evt_rx.try_recv() {
             match ev {
                 BgEvent::DevicesLoaded(res) => match res {
@@ -1605,13 +1625,21 @@ impl eframe::App for ScrcpyGuiApp {
                                         {
                                             self.mark_custom_and_save();
                                         }
-                                        if ui
+                                        let bl_resp = ui
                                             .checkbox(
                                                 &mut self.borderless,
                                                 "無邊框視窗（Alt+拖曳／Alt+F）",
                                             )
-                                            .changed()
-                                        {
+                                            .on_hover_text(
+                                                "無邊框手勢（需保持啟動器開啟）：\n\
+                                                 • Alt + 左鍵拖曳畫面：移動視窗（不會誤觸手機）\n\
+                                                 • Alt + 左鍵拖曳左／右／下邊緣：調整大小\n\
+                                                 • Alt + Ctrl + 左鍵拖曳任意處：直接縮放視窗\n\
+                                                 • Alt + Ctrl + 方向鍵：鍵盤微調大小（每次 80px）\n\
+                                                 • Alt + F：鋪滿目前螢幕／再按一次還原",
+                                            );
+                                        if bl_resp.changed() {
+                                            self.move_assist.set_enabled(self.borderless);
                                             self.mark_custom_and_save();
                                         }
                                     },
@@ -2072,6 +2100,7 @@ impl eframe::App for ScrcpyGuiApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.move_assist.shutdown();
         let (saved_pos, _) = self.runner.stop_all();
         if let Some((x, y)) = saved_pos {
             self.settings.set_win_pos(x, y);
